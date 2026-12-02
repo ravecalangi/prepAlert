@@ -14,11 +14,13 @@ const PAGES = {
   radar: ["Deadline Danger Radar", "The closer a dot is to the center, the sooner it’s due."],
   priority: ["Priority assistant", "What to do first, with the reason for each."],
   focus: ["Focus timer", "Pomodoro: study, then rest."], progress: ["Productivity", "Your finished work and focus time."],
-  workload: ["Workload monitor", "Pending tasks in the next 14 days."], profile: ["Profile", "Your basic information."]
+  workload: ["Workload monitor", "Pending tasks in the next 14 days."],
+  achievements: ["Achievements", "Your badges and daily streak."],
+  profile: ["Profile", "Your basic information."]
 };
-const NAV_NAMES = { dashboard: "Dashboard", planner: "Planner", alarms: "Alarms", radar: "Danger radar", priority: "Priority", focus: "Focus timer", progress: "Productivity", workload: "Workload", profile: "Profile" };
+const NAV_NAMES = { dashboard: "Dashboard", planner: "Planner", alarms: "Alarms", radar: "Danger radar", priority: "Priority", focus: "Focus timer", progress: "Productivity", workload: "Workload", achievements: "Achievements", profile: "Profile" };
 
-const blank = () => ({ user: null, profile: {}, tasks: [], alarms: [], sessions: [] });
+const blank = () => ({ user: null, profile: {}, tasks: [], alarms: [], sessions: [], achievements: [] });
 let S = blank();
 let db, page = "dashboard", registering = false, editing = null;
 let view = "week", cursor = new Date(), filterCategory = "", filterStatus = "", search = "";
@@ -48,18 +50,97 @@ async function run(query) {
 const fail = e => { console.error(e); toast(`Couldn’t complete that. ${e.message || "Check your internet connection."}`, true); };
 
 // ---------- Data ----------
+// ---------- Theme engine ----------
+function hexToHsl(hex) {
+  let r = parseInt(hex.slice(1,3),16)/255, g = parseInt(hex.slice(3,5),16)/255, b = parseInt(hex.slice(5,7),16)/255;
+  const max = Math.max(r,g,b), min = Math.min(r,g,b), l = (max+min)/2;
+  if (max === min) return [0, 0, l];
+  const d = max - min, s = l > 0.5 ? d/(2-max-min) : d/(max+min);
+  const h = max === r ? ((g-b)/d + (g<b?6:0))/6 : max === g ? ((b-r)/d+2)/6 : ((r-g)/d+4)/6;
+  return [h*360, s, l];
+}
+function hslToHex(h, s, l) {
+  const a = s * Math.min(l, 1-l);
+  const f = n => { const k = (n + h/30) % 12; const c = l - a*Math.max(Math.min(k-3,9-k,1),-1); return Math.round(255*c).toString(16).padStart(2,"0"); };
+  return "#" + f(0) + f(8) + f(4);
+}
+function applyTheme(hex) {
+  if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) hex = "#1f4a35";
+  const [h, s, l] = hexToHsl(hex);
+  const dark = hslToHex(h, Math.min(s*1.1,1), Math.max(l-0.1,0.08));
+  const med  = hslToHex(h, Math.min(s*0.9,1), Math.min(l+0.1,0.55));
+  const sage = hslToHex(h, Math.min(s*0.5,1), Math.min(l+0.35,0.72));
+  const soft = hslToHex(h, Math.min(s*0.35,1), Math.min(l+0.5,0.92));
+  const r = document.documentElement.style;
+  r.setProperty("--forest", dark);
+  r.setProperty("--forest-2", med);
+  r.setProperty("--sage", sage);
+  r.setProperty("--sage-soft", soft);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark);
+}
+
+// ---------- Badge definitions ----------
+const BADGE_DEFS = [
+  { id: "first_step",  label: "First Step",     desc: "Complete your first task",        svg: '<circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 12l3 3 5-5" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' },
+  { id: "five_today",  label: "Speed Runner",   desc: "Complete 5 tasks in one day",     svg: '<path d="M13 2L4.5 13.5H11L9 22l9-12h-6.5L13 2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>' },
+  { id: "streak_3",    label: "On Fire",        desc: "Maintain a 3-day streak",         svg: '<path d="M12 2c0 4-4 6-4 10a4 4 0 008 0c0-2-1-3.5-1-5 0 0-1 1.5-1 3a2 2 0 01-4 0c0-3 4-5 2-8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>' },
+  { id: "streak_7",    label: "Week Warrior",   desc: "Maintain a 7-day streak",         svg: '<rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 9h18M8 4v5M16 4v5M7 14h3M14 14h3M7 17h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>' },
+  { id: "tasks_10",    label: "Getting Going",  desc: "Complete 10 tasks total",         svg: '<circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7v5l3 3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' },
+  { id: "tasks_50",    label: "Mountain Mover", desc: "Complete 50 tasks total",         svg: '<path d="M3 20L9 8l4 7 3-4 5 9H3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>' },
+  { id: "focus_5",     label: "Deep Diver",     desc: "Finish 5 focus sessions",         svg: '<circle cx="12" cy="14" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 14V10M9 3h6M12 3v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>' },
+  { id: "all_today",   label: "Clean Sweep",    desc: "Complete all tasks due today",    svg: '<path d="M20 6L9 17l-5-5" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 2"/>' },
+];
+function calcStreak(tasks) {
+  const doneDays = new Set(tasks.filter(t => t.completed_at).map(t => L.dateKey(t.completed_at)));
+  let streak = 0, day = new Date();
+  if (!doneDays.has(L.dateKey(day))) day = L.addDays(day, -1);
+  while (doneDays.has(L.dateKey(day))) { streak++; day = L.addDays(day, -1); }
+  return streak;
+}
+async function checkBadges() {
+  if (!S.user) return;
+  const earned = new Set(S.achievements.map(a => a.badge_id));
+  const done = S.tasks.filter(t => t.completed_at);
+  const todayKey = L.dateKey(new Date());
+  const todayDone = done.filter(t => L.dateKey(t.completed_at) === todayKey).length;
+  const streak = calcStreak(S.tasks);
+  const dueToday = S.tasks.filter(t => L.dateKey(t.due_at) === todayKey);
+  const allTodayDone = dueToday.length > 0 && dueToday.every(t => t.completed_at);
+  const candidates = [
+    done.length >= 1  && "first_step",
+    todayDone >= 5    && "five_today",
+    streak >= 3       && "streak_3",
+    streak >= 7       && "streak_7",
+    done.length >= 10 && "tasks_10",
+    done.length >= 50 && "tasks_50",
+    S.sessions.length >= 5 && "focus_5",
+    allTodayDone      && "all_today",
+  ].filter(Boolean).filter(id => !earned.has(id));
+  for (const badge_id of candidates) {
+    try {
+      const row = await run(db.from("achievements").insert({ user_id: S.user.id, badge_id, earned_at: new Date().toISOString() }).select().single());
+      S.achievements.push(row);
+      const def = BADGE_DEFS.find(d => d.id === badge_id);
+      toast("Badge unlocked: " + def.label + "!");
+    } catch(e) { /* already earned or duplicate, skip */ }
+  }
+}
+
 async function loadData() {
   const id = S.user.id;
   const since = L.addDays(new Date(), -90).toISOString();
-  const [profile, tasks, alarms, sessions] = await Promise.all([
+  const [profile, tasks, alarms, sessions, achievements] = await Promise.all([
     run(db.from("profiles").select("*").eq("id", id).maybeSingle()),
     run(db.from("tasks").select("*").order("due_at")),
     run(db.from("alarms").select("*").order("alarm_time")),
-    run(db.from("focus_sessions").select("*").gte("completed_at", since).order("completed_at"))
+    run(db.from("focus_sessions").select("*").gte("completed_at", since).order("completed_at")),
+    run(db.from("achievements").select("*").eq("user_id", id))
   ]);
   if (!S.user || S.user.id !== id) return;
   S.profile = profile || {}; S.tasks = tasks; S.alarms = alarms; S.sessions = sessions;
+  S.achievements = achievements || [];
   lastSync = Date.now();
+  applyTheme(S.profile.theme_color || null);
 }
 async function saveRow(table, list, id, values) {
   const row = id ? await run(db.from(table).update(values).eq("id", id).select().single())
@@ -165,13 +246,14 @@ const VIEWS = {
     const upcoming = S.tasks.filter(t => !t.completed_at && new Date(t.due_at) > now && L.dateKey(t.due_at) !== todayKey).slice(0, 5);
     const done = S.tasks.filter(t => t.completed_at).length;
     const attention = S.tasks.filter(t => L.needsAttention(t));
+    const streak = calcStreak(S.tasks);
     const week = last7(), weekDone = week.reduce((n, d) => n + d.done, 0), weekFocus = week.reduce((n, d) => n + d.focus.length, 0);
     const alarms = S.alarms.map(a => ({ a, next: a.enabled && (a.snooze_until ? new Date(a.snooze_until) : L.nextOccurrence(a)) }))
       .filter(x => x.next).sort((x, y) => x.next - y.next).slice(0, 3);
     return `<section class="next">${top
       ? `<div><p>Start with this</p><h2>${esc(top.task.title)}</h2><p>${esc(fmtFull(top.task.due_at))}. ${esc(top.reason)}</p></div><a class="btn" href="#priority">See full ranking</a>`
       : `<div><h2>No pending tasks</h2><p>Add your next assignment, quiz, or study session.</p></div><button class="btn" data-act="new-task">Add task</button>`}</section>
-    <div class="figures"><div><b>${S.tasks.length - done}</b>Pending</div><div><b>${done}</b>Completed</div><div><b>${attention.length}</b>Need attention</div><div><b>${S.sessions.filter(s => L.dateKey(s.completed_at) === todayKey).length}</b>Focus sessions today</div></div>
+    <div class="figures"><div><b>${S.tasks.length - done}</b>Pending</div><div><b>${done}</b>Completed</div><div><b>${attention.length}</b>Need attention</div><div><b>${streak}</b>Day streak</div><div><b>${S.sessions.filter(s => L.dateKey(s.completed_at) === todayKey).length}</b>Focus sessions today</div></div>
     <div class="columns"><div>
       ${panel("Today’s activities", taskList(today, "Nothing scheduled today."))}
       ${panel("Upcoming deadlines", taskList(upcoming, "No upcoming deadlines."), `<a class="link" href="#planner">Open planner</a>`)}
@@ -278,10 +360,32 @@ const VIEWS = {
       + panel("How to spread the work", tips.length ? tips.map(s => `<div class="item"><div class="item-main">Work on <strong>${esc(s.task.title)}</strong> early, on ${fmtDay(s.to)}.<small>It’s due on ${fmtDay(s.from)}, which is a busy day. Its deadline stays the same.</small></div><div class="item-actions"><button class="link" data-act="remind-early" data-id="${s.task.id}" data-date="${L.dateKey(s.to)}">Set a reminder</button></div></div>`).join("") : empty(load.some(d => d.busy) ? "No lighter earlier day is available. Check the priority assistant." : "Your next 14 days have no busy days."));
   },
 
+  achievements() {
+    const streak = calcStreak(S.tasks);
+    const earned = new Set(S.achievements.map(a => a.badge_id));
+    const done = S.tasks.filter(t => t.completed_at).length;
+    const streakBar = streak > 0
+      ? `<div class="streak-display"><svg viewBox="0 0 24 24" class="streak-icon" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2c0 4-4 6-4 10a4 4 0 008 0c0-2-1-3.5-1-5 0 0-1 1.5-1 3a2 2 0 01-4 0c0-3 4-5 2-8z"/></svg><div><strong>${streak}-day streak</strong><span>Keep completing tasks every day!</span></div></div>`
+      : `<div class="streak-display muted"><svg viewBox="0 0 24 24" class="streak-icon" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2c0 4-4 6-4 10a4 4 0 008 0c0-2-1-3.5-1-5 0 0-1 1.5-1 3a2 2 0 01-4 0c0-3 4-5 2-8z"/></svg><div><strong>No streak yet</strong><span>Complete a task today to start one.</span></div></div>`;
+    const badges = BADGE_DEFS.map(b => {
+      const got = earned.has(b.id);
+      return `<div class="badge-card ${got ? "earned" : "locked"}">
+        <svg viewBox="0 0 24 24" class="badge-svg" fill="none" stroke="currentColor" stroke-width="1.8">${b.svg}</svg>
+        <strong>${b.label}</strong><span>${b.desc}</span>
+        ${got ? '<span class="tag">Earned</span>' : '<span class="badge-lock">Locked</span>'}
+      </div>`;
+    }).join("");
+    return panel("Daily streak", streakBar)
+      + panel(`Badges (${earned.size} of ${BADGE_DEFS.length})`, `<div class="badge-grid">${badges}</div>`)
+      + panel("Your progress", `<p>Total tasks completed: <strong>${done}</strong></p><p>Focus sessions: <strong>${S.sessions.length}</strong></p>`);
+  },
+
   profile() {
     const p = S.profile, field = (name, label, max, required) => `<label>${label}<input name="${name}" maxlength="${max}" value="${esc(p[name])}" ${required ? "required" : ""}></label>`;
-    return panel("Basic information", `<form id="profileForm" class="form-grid">${field("full_name", "Full name", 80, true)}${field("course", "Course or strand", 80)}${field("year_level", "Year or grade level", 30)}${field("school", "School", 120)}
+    const themeHex = p.theme_color || "#1f4a35";
+    return panel("Basic information", `<form id="profileForm" class="form-grid">${field("full_name", "Full name", 80, true)}${field("year_level", "Year or grade level", 30)}
       <label class="wide">Email<input value="${esc(S.user.email)}" disabled></label><div class="wide"><button class="btn">Save profile</button></div></form>`)
+      + panel("Theme color", `<div class="theme-picker"><label for="themeColor">Pick your color</label><input type="color" id="themeColor" value="${themeHex}" class="color-wheel"><button class="btn" data-act="save-theme">Apply theme</button><button class="btn secondary" data-act="reset-theme">Reset to default</button></div>`)
       + panel("Account", `<button class="btn secondary" data-act="logout">Log out</button>`);
   }
 };
@@ -472,14 +576,14 @@ async function submitEditor(event) {
     if (isNaN(due)) throw new Error("Enter a valid date and time.");
     if (editing.kind === "task") {
       if (!v("title")) throw new Error("Enter a task title.");
-      await saveRow("tasks", S.tasks, editing.id, { title: v("title"), description: v("description"), subject: v("subject"), category: v("category"), importance: Number(v("importance")), due_at: due.toISOString() });
+      await saveRow("tasks", S.tasks, editing.id, { user_id: S.user.id, title: v("title"), description: v("description"), subject: v("subject"), category: v("category"), importance: Number(v("importance")), due_at: due.toISOString() });
       S.tasks.sort((a, b) => new Date(a.due_at) - new Date(b.due_at));
     } else {
       if (!v("label")) throw new Error("Enter an alarm label.");
       const repeat_days = [...f.querySelectorAll("[name=repeat]:checked")].map(x => Number(x.value));
       if (!repeat_days.length && due <= new Date()) throw new Error("Choose a future date and time.");
       Sound.unlock().then(() => { $("#soundBar").hidden = Sound.ready(); });
-      await saveRow("alarms", S.alarms, editing.id, { task_id: v("task_id") || null, label: v("label"), sound: v("sound"), alarm_date: v("date"), alarm_time: v("time"), repeat_days, enabled: true, armed_at: new Date().toISOString(), last_handled_at: null, snooze_until: null });
+      await saveRow("alarms", S.alarms, editing.id, { user_id: S.user.id, task_id: v("task_id") || null, label: v("label"), sound: v("sound"), alarm_date: v("date"), alarm_time: v("time"), repeat_days, enabled: true, armed_at: new Date().toISOString(), last_handled_at: null, snooze_until: null });
     }
     $("#editor").close(); toast(`${editing.kind === "task" ? "Task" : "Alarm"} saved.`); render(); checkReminders();
   } catch (e) { msg.textContent = e.message; }
@@ -489,9 +593,9 @@ async function setDone(id, done) {
   const task = S.tasks.find(t => t.id === id);
   try {
     await saveRow("tasks", S.tasks, id, { completed_at: done ? new Date().toISOString() : null });
-    // Patayin ang mga alarm ng natapos na task na minsan lang tutunog
     if (done) for (const a of S.alarms.filter(a => a.task_id === id && a.enabled && !a.repeat_days.length)) await patchAlarm(a, { enabled: false, snooze_until: null });
     toast(done ? `Completed: ${task.title}` : "Task moved back to pending.");
+    if (done) await checkBadges();
   } catch (e) { fail(e); }
   render();
 }
@@ -556,6 +660,22 @@ const ACTIONS = {
   },
   "timer-reset": () => { setMode(pomo.mode); render(); },
   more: () => $("#moreMenu").showModal(),
+  async "save-theme"() {
+    const hex = $("#themeColor").value;
+    applyTheme(hex);
+    try {
+      S.profile = await run(db.from("profiles").update({ theme_color: hex }).eq("id", S.user.id).select().single());
+      toast("Theme saved.");
+    } catch(e) { fail(e); }
+  },
+  async "reset-theme"() {
+    applyTheme("#1f4a35");
+    try {
+      S.profile = await run(db.from("profiles").update({ theme_color: null }).eq("id", S.user.id).select().single());
+      toast("Theme reset to default.");
+      render();
+    } catch(e) { fail(e); }
+  },
   async logout() { await db.auth.signOut({ scope: "local" }); showAuth(); }
 };
 
